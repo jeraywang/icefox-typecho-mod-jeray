@@ -16,7 +16,7 @@ if ($this->is('single')) {
         $comments = getCommentByCid($this->cid, 0, $commentCount);
         if ($comments) {
             foreach ($comments as $comment): ?>
-                <li class="pos-rlt comment-li-coid-<?php echo $comment['coid'] ?> pb-1">
+                <li class="pos-rlt comment-li-coid-<?php echo $comment['coid'] ?> pb-1" data-coid="<?php echo $comment['coid'] ?>" data-parent="0">
                     <div class="comment-body">
                         <span class="text-[14px] text-color-link">
                             <a href="<?php echo $comment['url'] ?>" target="_blank"
@@ -48,7 +48,7 @@ if ($this->is('single')) {
                 if ($allChildComments) {
                     foreach ($allChildComments as $childComment): ?>
 
-                        <li class="pos-rlt comment-li-coid-<?php echo $childComment['coid'] ?>">
+                        <li class="pos-rlt comment-li-coid-<?php echo $childComment['coid'] ?>" data-coid="<?php echo $childComment['coid'] ?>" data-parent="<?php echo $childComment['parent'] ?>">
                             <div class="comment-body">
                                 <span class="text-[14px] text-color-link">
                                     <a href="<?php echo $childComment['url'] ?>" target="_blank"

@@ -1,13 +1,11 @@
 <?php
 /**
- * 朋友圈icefox魔改主题
- * 欢迎体验使用
- * 示例站：<a href="https://hi.jeray.wang/onenote/" target="_blank">https://hi.jeray.wang/onenote/</a>
+ * 朋友圈 icefox 魔改主题
+ * 在 icefox 基础上增强：性能优化、暗色模式、前端发布、评论即时插入
  *
  * @package icefox魔改版
- * @author <a href="https://hi.jeray.wang/" target="_blank">Jeray</a>
+ * @author Jeray
  * @version 1.0.0
- * @link https://hi.jeray.wang/
  */
 
 if (!defined('__TYPECHO_ROOT_DIR__'))

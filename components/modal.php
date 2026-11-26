@@ -780,7 +780,7 @@ body.dark .profile-modal-logout-btn:hover {
         <?php /* 2026-11-05：版权与备案移入弹窗底部（原页面左下角浮动块移除）；
                    备案号/公安备案仍读取后台「备案号(beian)」「公安网备号(policeBeian)」设置 */ ?>
         <div class="auth-modal-footer">
-            <span>Powered By <a href="https://github.com/xiaopanglian/icefox" target="_blank" rel="noopener">Icefox</a>&amp;<a href="https://hi.jeray.wang/" target="_blank" rel="noopener">Jeray</a></span>
+            <span>Powered By <a href="https://github.com/xiaopanglian/icefox" target="_blank" rel="noopener">Icefox</a></span>
             <?php if (!empty($this->options->beian)): ?>
             <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener"><?php echo $this->options->beian; ?></a>
             <?php endif; ?>

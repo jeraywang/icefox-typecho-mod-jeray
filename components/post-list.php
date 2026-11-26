@@ -379,7 +379,7 @@ if ($isDateFiltered) {
                         <?php
                         if ($comments) {
                             foreach ($comments as $comment) : ?>
-                                <li class="pos-rlt comment-li-coid-<?php echo $comment['coid'] ?> pb-1 px-2 first-of-type:pt-2">
+                                <li class="pos-rlt comment-li-coid-<?php echo $comment['coid'] ?> pb-1 px-2 first-of-type:pt-2" data-coid="<?php echo $comment['coid'] ?>" data-parent="0">
                                     <div class="comment-body">
                                         <span class="text-[14px] text-color-link">
                                             <a href="<?php echo $comment['url'] ?>" target="_blank" class="cursor-pointer text-color-link no-underline">
@@ -404,7 +404,7 @@ if ($isDateFiltered) {
                                 if ($childComments) {
                                     foreach ($childComments as $childComment) : ?>
 
-                                        <li class="pos-rlt comment-li-coid-<?php echo $childComment['coid'] ?> pb-1 px-2">
+                                        <li class="pos-rlt comment-li-coid-<?php echo $childComment['coid'] ?> pb-1 px-2" data-coid="<?php echo $childComment['coid'] ?>" data-parent="<?php echo $childComment['parent'] ?>">
                                             <div class="comment-body">
                                                 <span class="text-[14px] text-color-link">
                                                     <a href="<?php echo $childComment['url'] ?>" target="_blank" class="cursor-pointer text-color-link no-underline">

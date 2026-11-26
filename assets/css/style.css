@@ -189,6 +189,11 @@ input::placeholder {
     color: transparent;
 }
 
+/* 2026-11-06：当前用户已点赞时，点赞框左侧爱心变红色实心（尺寸不变） */
+.like.like-done {
+    background-image: url('../svgs/post.aside.like.liked.svg');
+}
+
 .like-user {
     color: #576b95;
     transition: opacity 0.2s;

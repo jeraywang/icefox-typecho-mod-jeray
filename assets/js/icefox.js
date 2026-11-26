@@ -24,18 +24,30 @@ function printCopyright() {
 /**
  * 音乐弹窗拖拽（依赖 jQuery UI）
  * jQuery UI 已改为按需加载，加载完成前直接返回，由 perf-loader.js 加载完成后回调重新绑定。
+ *
+ * 2026-11-20：三个控制按钮不参与拖拽（cancel）。
+ * 之前整个悬浮框都是拖拽区，移动端手指落在"暂停/关闭"上时会被 jQuery UI 当成拖拽起点，
+ * 轻点也可能触发一点点位移；配合下面 touchend 里的事件桥接后，按钮点击才稳定。
  */
 function initMusicDraggable() {
     if (typeof jQuery === 'undefined' || typeof jQuery.fn.draggable !== 'function') return;
     try {
+        if (jQuery("#music-modal").data('ui-draggable')) return; // 已初始化，避免重复绑定
         jQuery("#music-modal").draggable({
             containment: "body",
-            scroll: false
+            scroll: false,
+            cancel: "#fixed-music-play, #fixed-music-pause, #fixed-music-close",
+            // 手指轻微抖动（<8px）不算拖拽，避免"点一下没反应"
+            distance: 8
         });
     } catch (e) {}
 }
 
 let pjaxLoading = false;
+// 2026-11-16：导航排队。此前 `if (pjaxLoading) return;` 会把同一时刻发起的导航直接丢弃，
+// 发布文章后的自动刷新正好撞上滚动加载/上一次导航时就被静默吞掉，表现为"发布后不出现新动态"。
+// 现在改为记下最后一个待执行导航，等当前导航结束（finally）后再执行。
+let pjaxQueue = null;
 let scrollloadInstance = null;
 let currentPjaxUrl = window.location.href.split('#')[0];
 
@@ -297,10 +309,15 @@ function playPjaxEnterTransition(container) {
     }, 900);
 }
 
-async function icefoxPjaxNavigate(url, pushState = true, restoreScroll = false) {
-    if (pjaxLoading) return;
+async function icefoxPjaxNavigate(url, pushState = true, restoreScroll = false, opts) {
+    if (pjaxLoading) {
+        // 2026-11-16：不再丢弃，排队等当前导航结束后执行（只保留最后一次，避免连续点击堆积）
+        pjaxQueue = { url: url, pushState: pushState, restoreScroll: restoreScroll, opts: opts };
+        return;
+    }
     pjaxLoading = true;
     showPjaxLoading();
+    const navOpts = opts || {};
 
     // 2026-10-24：离开当前页面前记录滚动位置并立即落盘（防抖定时器在快速导航时会丢数据）。
     // 仅在"点链接前进"（pushState=true，此刻 location 仍是来源页）时保存；
@@ -314,7 +331,14 @@ async function icefoxPjaxNavigate(url, pushState = true, restoreScroll = false) 
     scrollSaveSuspended = true;
 
     try {
-        const response = await fetch(url, {
+        // 2026-11-16：发布后刷新加时间戳，彻底绕开浏览器/代理对同一 URL 的复用，
+        // 保证拿到的是刚写入数据库后的首页 HTML（no-store 在部分 WebView 里不够彻底）
+        let requestUrl = url;
+        if (navOpts.noCache) {
+            requestUrl = url + (url.indexOf('?') === -1 ? '?' : '&') + '_icefox_ts=' + Date.now();
+        }
+
+        const response = await fetch(requestUrl, {
             headers: {
                 'X-PJAX': 'true',
                 'X-Requested-With': 'XMLHttpRequest'
@@ -387,6 +411,14 @@ async function icefoxPjaxNavigate(url, pushState = true, restoreScroll = false) 
         scrollSaveSuspended = false;
         pjaxLoading = false;
         hidePjaxLoading();
+        // 2026-11-16：执行排队中的导航（发布后的刷新就是从这里补上的）
+        if (pjaxQueue) {
+            const queued = pjaxQueue;
+            pjaxQueue = null;
+            setTimeout(function () {
+                icefoxPjaxNavigate(queued.url, queued.pushState, queued.restoreScroll, queued.opts);
+            }, 0);
+        }
     }
 }
 
@@ -701,7 +733,21 @@ window.onload = async () => {
 
     initMusicDraggable();
 
-    $(document).on("click", "#fixed-music-close", function () {
+    /**
+     * 2026-11-20：修复「悬浮播放器第一次点击暂停/关闭无反应，点第二次才生效」
+     *
+     * 原因（只在触摸设备出现，桌面鼠标正常）：
+     *   悬浮框整体是 jQuery UI draggable，移动端触摸被 jquery.ui.touch.punch 接管 ——
+     *   它在 touchstart 里 event.preventDefault() 掐掉了浏览器原生的 click，之后靠自己在 touchend
+     *   合成的 click 触发业务逻辑；而只要手指有一点位移（轻点抖动就够），它就把这次触摸判定为拖拽
+     *   （_touchMoved=true），于是不再补发 click → 这一次点击彻底丢失，看起来"点一下没反应"。
+     *
+     * 处理：按钮不再依赖"合成 click" —— touchend 里直接执行动作，并拦掉随后可能出现的 click
+     *    （用时间戳做防重，保证一次触摸只执行一次）。桌面端行为完全不变。
+     */
+    let lastFloatingMusicTouch = 0;
+
+    function closeFloatingMusic() {
         $("#music-modal").hide();
 
         globalData.playIndex = 0;
@@ -713,12 +759,12 @@ window.onload = async () => {
         showTopMusicPlayUI();
 
         closeAudio();
-    });
+    }
 
     /**
      * 暂停播放音乐
      */
-    $(document).on("click", "#fixed-music-pause", function () {
+    function pauseFloatingMusic() {
         pauseAudioOne();
 
         // 文章列表播放器按钮暂停
@@ -729,9 +775,9 @@ window.onload = async () => {
 
         // 顶部播放器按钮暂停
         showTopMusicPlayUI();
-    });
+    }
 
-    $(document).on("click", "#fixed-music-play", function () {
+    function playFloatingMusic() {
         playAudioOne();
 
         // 文章列表播放器按钮继续播放
@@ -741,7 +787,44 @@ window.onload = async () => {
         if (globalData.isTopMusic) {
             showTopMusicPauseUI();
         }
-    });
+    }
+
+    function runFloatingMusicControl(id) {
+        if (id === 'fixed-music-close') {
+            closeFloatingMusic();
+        } else if (id === 'fixed-music-pause') {
+            pauseFloatingMusic();
+        } else if (id === 'fixed-music-play') {
+            playFloatingMusic();
+        }
+    }
+
+    const floatingMusicSelector = "#fixed-music-play, #fixed-music-pause, #fixed-music-close";
+
+    // 命名空间 + off，避免每次 PJAX 后重复绑定导致一次点击执行多次
+    $(document)
+        .off("click.icefoxMusic", floatingMusicSelector)
+        .on("click.icefoxMusic", floatingMusicSelector, function (e) {
+            // 刚由 touchend 处理过（Touch Punch 还会补发一次合成 click），忽略这次
+            if (Date.now() - lastFloatingMusicTouch < 600) return;
+            runFloatingMusicControl(this.id);
+        });
+
+    // 触摸端必须用「捕获阶段」：Touch Punch 的 touchend 绑在 #music-modal 上，
+    // 会在冒泡到 document 之前就补发一次 click。capture 先执行 → 记下时间戳并执行动作，
+    // 随后它补发的 click 会被上面的时间戳判断忽略，保证一次触摸只执行一次。
+    // 这里不能 stopPropagation，否则 Touch Punch 的内部标志位不复位，悬浮框会拖不动。
+    if (window.__icefoxMusicTouchHandler) {
+        document.removeEventListener('touchend', window.__icefoxMusicTouchHandler, true);
+    }
+    window.__icefoxMusicTouchHandler = function (e) {
+        const target = e.target && e.target.closest ? e.target.closest(floatingMusicSelector) : null;
+        if (!target) return;
+        lastFloatingMusicTouch = Date.now();
+        e.preventDefault();
+        runFloatingMusicControl(target.id);
+    };
+    document.addEventListener('touchend', window.__icefoxMusicTouchHandler, true);
 
     /**
      * 顶部音乐播放
@@ -1191,6 +1274,59 @@ function clickComment() {
     });
 }
 
+/**
+ * 2026-11-17：评论动态插入前的转义。原先昵称/网址直接拼进 innerHTML，
+ * 带引号或尖括号会破坏 DOM（也是自我 XSS 的入口）
+ */
+function escapeCommentHtml(str) {
+    return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+/**
+ * 2026-11-17：与服务端渲染保持一致
+ * post-list.php / post.php 用的是 strip_tags(preg_replace("/<br>|<p>|<\/p>/", ' ', $text))，
+ * 这里做等价处理，否则刷新前后同一句话的空白/换行会不一样
+ */
+function formatCommentText(text) {
+    return String(text == null ? '' : text)
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<\/?p[^>]*>/gi, ' ')
+        .replace(/<[^>]*>/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/**
+ * 2026-11-17：找到某条评论所在分支（它自己 + 所有子孙回复）在 DOM 里的最后一条 li。
+ * 服务端是 DFS 连续渲染的，所以从目标 li 往后扫，data-parent 落在已收集集合内即属于该分支。
+ * 新回复要接在这个位置，否则父评论已有回复时，新回复会插到旧回复前面，刷新后顺序又变。
+ */
+function getCommentBranchLastLi(targetLi) {
+    let anchor = targetLi;
+    const startCoid = parseInt(targetLi.getAttribute('data-coid') || '', 10);
+    // 老 DOM（模板未输出 data-coid）时退回原行为：直接插在目标 li 之后
+    if (isNaN(startCoid)) return anchor;
+
+    const known = {};
+    known[startCoid] = 1;
+
+    let node = targetLi.nextElementSibling;
+    while (node && node.tagName === 'LI') {
+        const parentCoid = parseInt(node.getAttribute('data-parent') || '', 10);
+        const coid = parseInt(node.getAttribute('data-coid') || '', 10);
+        if (isNaN(parentCoid) || isNaN(coid) || !known[parentCoid]) break;
+        known[coid] = 1;
+        anchor = node;
+        node = node.nextElementSibling;
+    }
+    return anchor;
+}
+
 function bindCommentSubmit(replyToName) {
     $(".btn-comment").off('click').on('click', function (e) {
         e.preventDefault();
@@ -1255,19 +1391,29 @@ function bindCommentSubmit(replyToName) {
                         waiting = '<span class="comment-waiting">待审核</span>';
                     }
 
-                    if (param.parent > 0) {
-                        let toName = replyToName || '';
-                        let targetLi = document.querySelector('.comment-li-coid-' + param.parent);
+                    // 2026-11-17：插入内容统一转义 + 文本按服务端规则清洗，保证刷新前后一致
+                    const newCoid = parseInt(response.data.comment.coid, 10);
+                    const newCid = parseInt(response.data.comment.cid, 10);
+                    const safeAuthor = escapeCommentHtml(response.data.comment.author);
+                    const safeUrl = escapeCommentHtml(response.data.comment.url || 'javascript:;');
+                    const safeName = escapeCommentHtml(replyToName || '');
+                    const safeText = escapeCommentHtml(formatCommentText(param.text));
+                    const safeParent = parseInt(param.parent, 10) || 0;
+
+                    if (safeParent > 0) {
+                        let targetLi = document.querySelector('.comment-li-coid-' + safeParent);
                         if (targetLi) {
-                            targetLi.insertAdjacentHTML('afterend', `
-                                <li class="pos-rlt comment-li-coid-${response.data.comment.coid} pb-1 px-2 first-of-type:pt-2">
+                            // 2026-11-17：接在该评论分支最后一条之后（服务端子回复按时间正序连续渲染）
+                            let anchor = getCommentBranchLastLi(targetLi);
+                            anchor.insertAdjacentHTML('afterend', `
+                                <li class="pos-rlt comment-li-coid-${newCoid} pb-1 px-2" data-coid="${newCoid}" data-parent="${safeParent}">
                                     <div class="comment-body">
                                         <span class="text-[14px] text-color-link">
-                                            <a href="${response.data.comment.url}" target="_blank" class="cursor-pointer text-color-link no-underline">${response.data.comment.author}</a>
+                                            <a href="${safeUrl}" target="_blank" class="cursor-pointer text-color-link no-underline">${safeAuthor}</a>
                                         </span>
                                         <span class="text-[14px]">回复</span>
-                                        <span class="text-[14px] text-color-link">${toName}</span>
-                                        <span data-separator=":" class="before:content-[attr(data-separator)] text-[14px] cursor-help comment-to" data-coid="${response.data.comment.coid}" data-cid="${response.data.comment.cid}" data-name="${response.data.comment.author}">${param.text}</span>
+                                        <span class="text-[14px] text-color-link">${safeName}</span>
+                                        <span data-separator=":" class="before:content-[attr(data-separator)] text-[14px] cursor-help comment-to" data-coid="${newCoid}" data-cid="${newCid}" data-name="${safeAuthor}"> ${safeText}</span>
                                         ${waiting}
                                     </div>
                                 </li>`);
@@ -1275,13 +1421,16 @@ function bindCommentSubmit(replyToName) {
                     } else {
                         let targetUl = document.querySelector('.comment-ul-cid-' + param.cid);
                         if (targetUl) {
-                            targetUl.insertAdjacentHTML('beforeend', `
-                                <li class="pos-rlt comment-li-coid-${response.data.comment.coid}">
+                            // 2026-11-17：补上 pb-1 / px-2 / first-of-type:pt-2（原先只有 pos-rlt，
+                            // 少了左右各 8px 内边距和 4px 下间距，导致首行缩进、行距与其它评论不一致）；
+                            // 同时改为插到最前，与服务端 created DESC 的顺序一致
+                            targetUl.insertAdjacentHTML('afterbegin', `
+                                <li class="pos-rlt comment-li-coid-${newCoid} pb-1 px-2 first-of-type:pt-2" data-coid="${newCoid}" data-parent="0">
                                     <div class="comment-body">
                                         <span class="text-[14px] text-color-link">
-                                            <a href="${response.data.comment.url}" target="_blank" class="cursor-pointer text-color-link no-underline">${response.data.comment.author}</a>
+                                            <a href="${safeUrl}" target="_blank" class="cursor-pointer text-color-link no-underline">${safeAuthor}</a>
                                         </span>
-                                        <span data-separator=":" class="before:content-[attr(data-separator)] text-[14px] cursor-help comment-to" data-coid="${response.data.comment.coid}" data-cid="${response.data.comment.cid}" data-name="${response.data.comment.author}">${param.text}</span>
+                                        <span data-separator=":" class="before:content-[attr(data-separator)] text-[14px] cursor-help comment-to" data-coid="${newCoid}" data-cid="${newCid}" data-name="${safeAuthor}"> ${safeText}</span>
                                         ${waiting}
                                     </div>
                                 </li>`);
@@ -1381,13 +1530,16 @@ function clickLike() {
         axios.post(globalData.webSiteHomeUrl + '/api/like', param, { headers: { 'content-type': 'application/x-www-form-urlencoded' } })
             .then(function (response) {
                 if (response.data && response.data.status == 1) {
+                    // 2026-11-06：点赞框左侧爱心同步红实心/空心状态
                     if (agree === 1) {
                         $(".like-to-cancel-" + cid).removeClass('hidden').addClass('flex');
                         $(".like-to-show-" + cid).addClass('hidden').removeClass('flex');
                         $(".like-agree-" + cid).removeClass('hidden').addClass('flex');
+                        $(".like-agree-" + cid).find('.like').addClass('like-done');
                     } else {
                         $(".like-to-cancel-" + cid).addClass('hidden').removeClass('flex');
                         $(".like-to-show-" + cid).removeClass('hidden').addClass('flex');
+                        $(".like-agree-" + cid).find('.like').removeClass('like-done');
 
                         if (response.data.agree == 0) {
                             $(".like-agree-" + cid).addClass('hidden').removeClass('flex');
@@ -2153,8 +2305,55 @@ function closeUserProfileModal() {
  *   关闭弹窗 → PJAX 局部刷新首页动态列表（只替换 #pjax-container 的 innerHTML，
  *   globalData.audio 是页面级全局实例、悬浮播放器 DOM 在刷新范围之外，音乐不会中断）
  * - 任何环节异常都退回整页跳转，功能不会丢
+ *
+ * 2026-11-16 修复「有时发布后不自动出现，必须手动刷新」：
+ * 原来只靠 iframe 的 load 事件 + 读 contentWindow.location.href 判断完成，这条链路上有三个断点：
+ *   1) 发布页还在提交中/中间页时 load 先触发，href 仍等于发布页路径 → 被判为"首次进入"，直接 return；
+ *   2) iframe 被 closePublishModal 立刻置为 about:blank，重定向链可能没走完，后续 load 不再触发；
+ *   3) 即便判定成功，刷新请求立刻发出，若数据库/服务端尚未就绪会拿到旧列表；若此时正好有
+ *      滚动加载或上一次 PJAX 在进行，`if (pjaxLoading) return` 会把这个刷新静默丢弃。
+ * 现在改为「提交即感知 + 轮询确认」：
+ *   - iframe 内表单 submit（同源，可直接监听）即认为用户已提交，立刻开始轮询首页；
+ *   - 轮询只认"首页里出现了比提交前更大的 cid"，确认可见后才替换列表，不会刷出旧数据；
+ *   - 15 秒仍未见新文章则做一次静默兜底刷新；导航锁改为排队，刷新不会再被吞。
  * ============================================================ */
 let publishModalOpen = false;
+
+// 打开发布弹窗时首页最大的 cid（新文章的 cid 一定更大，用它判断"新文章是否已经可见"）
+let publishBaselineCid = 0;
+let publishConfirmToken = 0;
+let publishConfirmTimer = null;
+let publishConfirmRunning = false;
+
+/**
+ * 首页地址（抽出复用；优先用页面里输出的 webSiteHomeUrl，兜底站点根）
+ */
+function getIcefoxHomeUrl() {
+    let homeUrl = (typeof globalData !== 'undefined' && globalData.webSiteHomeUrl) ? globalData.webSiteHomeUrl : '';
+    if (!homeUrl) {
+        try {
+            homeUrl = new URL('/', window.location.origin + '/').href;
+        } catch (e) {
+            homeUrl = '/';
+        }
+    }
+    return homeUrl;
+}
+
+/**
+ * 取文档中最大的文章 cid（含置顶区/正文/评论等所有 data-cid，值都是文章 cid）
+ * 新文章的 cid 一定比提交前的最大值大，用它判断"新动态是否已经出现在首页"
+ */
+function getMaxCidInDoc(doc) {
+    const scope = doc || document;
+    let max = 0;
+    const nodes = scope.querySelectorAll('[data-cid]');
+    for (let i = 0; i < nodes.length; i++) {
+        const v = parseInt(nodes[i].getAttribute('data-cid'), 10);
+        if (!isNaN(v) && v > max) max = v;
+    }
+    return max;
+}
 
 /**
  * 打开发布弹窗（返回 false，供 onclick="return openPublishModal();" 阻止默认跳转）
@@ -2176,17 +2375,23 @@ function openPublishModal() {
         return false;
     }
 
+    // 记录提交前的列表基线（每次打开都重新记录，重复发布也能正确判断）
+    publishBaselineCid = getMaxCidInDoc(document);
+    stopPublishConfirm();
+
     publishModalOpen = true;
 
     const loading = document.getElementById('publish-modal-loading');
     if (loading) loading.classList.remove('hidden');
 
+    // 2026-11-16：先绑定 load 监听再设 src。顺序反了的话，缓存命中时 load 可能在绑定前就触发，
+    // 弹窗内表单的 submit 监听也就注入不上，发布后只能靠运气等后续 load。
+    initPublishModalFrame();
+
     const url = frame.getAttribute('data-publish-url');
     if (url && frame.getAttribute('src') !== url) {
         frame.setAttribute('src', url);
     }
-
-    initPublishModalFrame();
 
     // 兜底：极端情况下 iframe load 事件丢失（如被拦截/缓存）时，6 秒后强制收起 loading
     clearTimeout(openPublishModal._loadingFallback);
@@ -2203,14 +2408,19 @@ function openPublishModal() {
 /**
  * 关闭发布弹窗
  * @param {boolean} stopFrame 是否把 iframe 重置为 about:blank（停止弹窗内媒体、清空已填内容）
+ * @param {boolean} keepConfirm 是否保留正在进行的发布确认轮询（自动收尾时用）
  */
-function closePublishModal(stopFrame = true) {
+function closePublishModal(stopFrame = true, keepConfirm = false) {
     const modal = document.getElementById('publish-modal');
     if (!modal) return;
 
     modal.classList.add('hidden');
     document.body.classList.remove('overflow-hidden');
     publishModalOpen = false;
+
+    if (!keepConfirm) {
+        stopPublishConfirm();
+    }
 
     if (stopFrame) {
         const frame = document.getElementById('publish-modal-frame');
@@ -2236,9 +2446,17 @@ function initPublishModalFrame() {
         if (!href || href === 'about:blank') return;
         if (!publishModalOpen) return;
 
+        // 兜底基准：主题设置里 publishPageUrl 被清空/配错时，用第一次加载的地址作为"发布页"参照，
+        // 否则 isPublishPageUrl 永远为 false，一打开弹窗就会被误判成"已提交"
+        if (!frame.dataset.publishBaselineUrl && href.indexOf('/admin/') === -1) {
+            frame.dataset.publishBaselineUrl = href;
+        }
+
         if (isPublishPageUrl(href)) {
             // 首次进入发布页：隐藏页内自带的返回箭头（弹窗自己有关闭按钮），并收起 loading
             hidePublishFrameBackArrow(frame);
+            // 2026-11-16：同源可直接监听发布表单的 submit，作为"用户已点发布"的可靠信号
+            watchPublishFrameSubmit(frame);
             const loading = document.getElementById('publish-modal-loading');
             if (loading) loading.classList.add('hidden');
             return;
@@ -2250,11 +2468,130 @@ function initPublishModalFrame() {
 }
 
 /**
+ * 监听发布页表单提交（同域，直接挂在 iframe 的 DOM 上；幂等）
+ * 这是判断"是否真的提交过"最可靠的信号：不依赖 load 事件是否触发、也不依赖跳转目标
+ */
+function watchPublishFrameSubmit(frame) {
+    try {
+        const doc = frame.contentDocument;
+        if (!doc) return;
+        const form = doc.querySelector('form[name="write_post"]')
+            || doc.querySelector('form[action*="contents-post-edit"]');
+        if (!form || form.getAttribute('data-icefox-submit-bound') === '1') return;
+        form.setAttribute('data-icefox-submit-bound', '1');
+
+        form.addEventListener('submit', function () {
+            // 表单校验被前端的 return false 拦下时也会走到这里，
+            // 只是轮询会自然超时（超时只做一次静默刷新，不会误报成功）
+            showPublishToast('正在发布…');
+            startPublishConfirm();
+        }, true);
+    } catch (e) {
+        // 跨域或未就绪时忽略，仍保留 load 判定作为兜底
+    }
+}
+
+/**
+ * 发布后确认新动态是否真的出现在首页，确认后再刷新列表
+ * @param {boolean} force 是否强制重新开始一轮确认（默认复用进行中的轮询）
+ */
+function startPublishConfirm(force) {
+    if (publishConfirmRunning && !force) return;
+    stopPublishConfirm();
+
+    const token = ++publishConfirmToken;
+    publishConfirmRunning = true;
+    const baseline = publishBaselineCid;
+
+    // 基线取不到（列表为空/选择器不匹配）时不做轮询，直接刷新一次
+    if (!baseline) {
+        publishConfirmRunning = false;
+        refreshFeedAfterPublish(true);
+        return;
+    }
+
+    const homeUrl = getIcefoxHomeUrl();
+    let tries = 0;
+    const MAX_TRIES = 12; // 12 × 800ms ≈ 10 秒（Typecho 是同步写入，正常 1~2 个心跳就能看到）
+
+    function finish(found) {
+        if (token !== publishConfirmToken) return;
+        publishConfirmRunning = false;
+        clearTimeout(publishConfirmTimer);
+        publishConfirmTimer = null;
+
+        // 确认到新动态但弹窗还开着（跳转地址未被识别为"成功"时会这样），一并收起
+        const modal = document.getElementById('publish-modal');
+        if (found && modal && !modal.classList.contains('hidden')) {
+            closePublishModal(true, true);
+        }
+
+        if (found) {
+            showPublishToast('发布成功，正在刷新动态…');
+            hapticFeedback([15, 50, 15, 50, 15]);
+        } else {
+            // 没等到新动态：可能仍在写入、也可能是草稿/审核，做一次静默兜底刷新即可，不误报
+            showPublishToast('未检测到新动态，请稍后下拉刷新', true);
+        }
+        refreshFeedAfterPublish(true);
+    }
+
+    function tick() {
+        if (token !== publishConfirmToken) return;
+        if (tries++ >= MAX_TRIES) {
+            finish(false);
+            return;
+        }
+
+        const url = homeUrl + (homeUrl.indexOf('?') === -1 ? '?' : '&') + '_icefox_ts=' + Date.now();
+        fetch(url, {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            cache: 'no-store'
+        }).then(function (r) {
+            return r && r.ok ? r.text() : '';
+        }).then(function (html) {
+            if (token !== publishConfirmToken) return;
+            if (html) {
+                try {
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    if (getMaxCidInDoc(doc) > baseline) {
+                        finish(true);
+                        return;
+                    }
+                } catch (e) { }
+            }
+            publishConfirmTimer = setTimeout(tick, 800);
+        }).catch(function () {
+            if (token !== publishConfirmToken) return;
+            publishConfirmTimer = setTimeout(tick, 800);
+        });
+    }
+
+    // 首个检查点延后 600ms：给表单真正提交+服务端写入留出时间，避免无谓的密集请求
+    publishConfirmTimer = setTimeout(tick, 600);
+}
+
+/**
+ * 停止发布确认轮询（关闭弹窗 / 重新打开发布弹窗时调用）
+ */
+function stopPublishConfirm() {
+    publishConfirmToken++;
+    publishConfirmRunning = false;
+    clearTimeout(publishConfirmTimer);
+    publishConfirmTimer = null;
+}
+
+
+/**
  * 当前 iframe 地址是否仍是发布页
  */
 function isPublishPageUrl(href) {
     const frame = document.getElementById('publish-modal-frame');
-    const target = frame ? (frame.getAttribute('data-publish-url') || '') : '';
+    let target = frame ? (frame.getAttribute('data-publish-url') || '') : '';
+    // publishPageUrl 未配置时用第一次加载的地址兜底（见 initPublishModalFrame）
+    if (!target && frame && frame.dataset.publishBaselineUrl) {
+        target = frame.dataset.publishBaselineUrl;
+    }
     if (!target) return false;
     try {
         const a = new URL(href, window.location.origin);
@@ -2284,43 +2621,39 @@ function hidePublishFrameBackArrow(frame) {
 
 /**
  * iframe 提交完成后的收尾
+ * 2026-11-16：不再"一离开发布页就关弹窗 + 立刻刷新"，改为交给轮询确认；
+ * 并且只有确认跳到了后台文章列表才视为成功，登录失效 / 未知页面保留弹窗，避免把用户刚写的内容清掉。
  */
 function onPublishFrameFinished(href) {
-    publishModalOpen = false;
-
     const needLogin = /login|signin/i.test(href);
     const succeeded = /manage-posts|write-post|manage/i.test(href);
 
-    closePublishModal();
-
     if (needLogin) {
-        showPublishToast('登录状态已失效，请刷新页面后重试', true);
+        // 保留弹窗与已填内容，让用户在弹窗内重新登录后再发
+        publishModalOpen = true;
+        showPublishToast('登录状态已失效，请重新登录后再发布', true);
         return;
     }
 
-    showPublishToast(succeeded ? '发布成功，正在刷新动态…' : '已提交，正在刷新动态…');
-    // 2026-11-02：发布完成的三连轻振，比评论/点赞更有"完成感"
-    if (succeeded) {
-        hapticFeedback([15, 50, 15, 50, 15]);
-    } else {
-        hapticFeedback([12, 40, 12]);
+    if (!succeeded) {
+        // 未知跳转（错误页/校验页等）：保留弹窗，不刷新、不清空
+        publishModalOpen = true;
+        showPublishToast('发布未完成，请查看弹窗内的提示', true);
+        return;
     }
-    refreshFeedAfterPublish();
+
+    // 已进入后台文章列表 → 文章确实写入了，收起弹窗并确认新动态是否可见
+    closePublishModal(true, true);
+    startPublishConfirm();
 }
 
 /**
  * 发布后刷新首页动态列表
  * 走 PJAX 局部替换（只换 #pjax-container）：音乐播放、悬浮框状态都不会被重置
+ * @param {boolean} noCache 是否在请求上附加时间戳（发布后刷新必须带，避免拿到旧列表）
  */
-function refreshFeedAfterPublish() {
-    let homeUrl = (typeof globalData !== 'undefined' && globalData.webSiteHomeUrl) ? globalData.webSiteHomeUrl : '';
-    if (!homeUrl) {
-        try {
-            homeUrl = new URL('/', window.location.origin + '/').href;
-        } catch (e) {
-            homeUrl = '/';
-        }
-    }
+function refreshFeedAfterPublish(noCache) {
+    const homeUrl = getIcefoxHomeUrl();
 
     if (!document.querySelector('#pjax-container') || typeof icefoxPjaxNavigate !== 'function') {
         window.location.href = homeUrl;
@@ -2337,7 +2670,7 @@ function refreshFeedAfterPublish() {
     }
 
     // 已在首页：pushState=false 不新增历史记录；在其它页（文章页/第N页）：正常压一条记录
-    icefoxPjaxNavigate(homeUrl, !sameAsHome, false);
+    icefoxPjaxNavigate(homeUrl, !sameAsHome, false, { noCache: !!noCache });
 }
 
 /**

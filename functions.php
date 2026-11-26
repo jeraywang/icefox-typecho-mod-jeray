@@ -5,9 +5,9 @@ use Typecho\Common;
 if (!defined('__TYPECHO_ROOT_DIR__'))
     exit;
 
-// 设置版本号（公共分发版 1.0.0：上传走 Typecho 原生机制，已清除个人隐私配置）
+// 设置版本号（公共分发版 1.1.0：上传走 Typecho 原生机制，已清除个人隐私配置）
 if (!defined("__THEME_VERSION__")) {
-    define("__THEME_VERSION__", "1.0.0");
+    define("__THEME_VERSION__", "1.1.0");
 }
 
 // 设置默认头像源为https://cravatar.cn/avatar/

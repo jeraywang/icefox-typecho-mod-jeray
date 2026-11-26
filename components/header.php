@@ -127,8 +127,8 @@ if (!headers_sent()) {
     <?php endif; ?>
     <link rel="dns-prefetch" href="//cravatar.cn" />
     <link rel="stylesheet"
-        href="<?php $this->options->themeUrl('assets/css/style.css'); ?>?v=20261105d">
-    <!-- style.css 改动频繁且主题版本号不常变，改用独立日期版本号强制刷新缓存；下次改 style.css 后把 20261105a 递增即可 -->
+        href="<?php $this->options->themeUrl('assets/css/style.css'); ?>?v=20261106a">
+    <!-- style.css 改动频繁且主题版本号不常变，改用独立日期版本号强制刷新缓存；下次改 style.css 后把 20261106a 递增即可 -->
     <link rel="stylesheet" href="<?php $this->options->themeUrl('uno.css'); ?>?v=<?php echo __THEME_VERSION__; ?>">
     <style>
         <?php echo $this->options->css; ?>
@@ -146,7 +146,10 @@ if (!headers_sent()) {
     <script defer src="<?php $this->options->themeUrl('assets/js/anime.min.js'); ?>"></script>
     <!-- 2026-10-21：icefox.js 改动（音乐封面旋转状态机）后手动提升缓存参数，避免浏览器拿旧脚本 -->
     <!-- 2026-10-23：新增全站搜索（顶栏放大镜 + /api/search），手动提升缓存参数；20261023c 音乐图标跨页同步；d 滚动位置记忆；e/f 安卓手势返回；g HTML no-cache + 调试浮层；h 修复 popstate fetch 304 误判整页重载 + sessionStorage 防抖丢数据（pagehide flush + fetch cache:reload） -->
-    <script defer src="<?php $this->options->themeUrl('assets/js/icefox.js'); ?>?v=20261105a"></script>
+    <!-- 2026-11-16：发布后自动刷新改为「表单提交即感知 + 轮询确认新 cid」，PJAX 导航锁改为排队，刷新请求不再被吞 -->
+    <!-- 2026-11-17：修复评论动态插入后首行缩进/行距不一致，新评论插到最前，回复插到分支末尾，昵称与内容统一转义 -->
+    <!-- 2026-11-20：修复移动端悬浮播放器第一次点击「暂停/关闭」不生效（touchend 捕获阶段执行，按钮移出拖拽区） -->
+    <script defer src="<?php $this->options->themeUrl('assets/js/icefox.js'); ?>?v=20261120a"></script>
     <script defer src="<?php $this->options->themeUrl('assets/js/edit.js'); ?>?v=<?php echo __THEME_VERSION__; ?>"></script>
     <script defer src="<?php $this->options->themeUrl('assets/js/alpine.3.13.3.min.js'); ?>"></script>
     <script defer data-icefox-theme-url="<?php echo $this->options->themeUrl; ?>"

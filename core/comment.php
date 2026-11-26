@@ -166,11 +166,13 @@ function renderAgreeBox($cid, $agreeNum, $dzClass = '')
     $agree = intval($agreeNum['agree'] ?? 0);
     $users = is_array($agreeNum['agree_users'] ?? null) ? $agreeNum['agree_users'] : [];
     $isFlex = $agree > 0 ? 'flex' : 'hidden';
+    // 2026-11-06：当前用户已点赞时爱心显示为红色实心（like-done），取消后恢复空心
+    $likeIconClass = !empty($agreeNum['recording']) ? 'like like-done' : 'like';
     $contentHtml = renderAgreeContentHtml($cid, $agree, $users);
 
     return <<<HTML
 <div class="bg-[#f7f7f7] dark:bg-[#262626] px-3 py-2 bottom-shadow items-start border-1 {$dzClass} dark:border-gray-800 border-gray-100 {$isFlex} like-agree-{$cid}">
-    <span class="like inline-block mr-2 flex-shrink-0 mt-0.5"></span>
+    <span class="{$likeIconClass} inline-block mr-2 flex-shrink-0 mt-0.5"></span>
     <div class="text-[14px] leading-relaxed flex-1 break-words like-agree-content-{$cid}">
         {$contentHtml}
     </div>
